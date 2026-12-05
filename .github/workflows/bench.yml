@@ -1,0 +1,41 @@
+name: bench
+on: [push]
+jobs:
+  bench:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-22.04]
+        cc: [gcc, clang]
+    runs-on: ${{ matrix.os }}
+    env:
+      CC: ${{ matrix.cc }}
+    steps:
+    - uses: actions/checkout@v6
+      with: { fetch-depth: 0 }
+    - name: cpu
+      run: lscpu | grep -E "Model name|^CPU\(s\)|L1d|L2|L3"; $CC --version | head -1
+    - name: build base and branch
+      run: |
+        git worktree add ../base d168ceb
+        git fetch https://github.com/hood/libdeflate perf/small-input-mf-init
+        git worktree add ../branch FETCH_HEAD
+        for t in base branch; do
+          cmake -S ../$t -B ../build-$t -DCMAKE_BUILD_TYPE=Release -DLIBDEFLATE_BUILD_TESTS=1 >/dev/null
+          cmake --build ../build-$t -j4 >/dev/null
+          $CC -O2 -I../$t benchh/hb.c ../build-$t/libdeflate.a -o ../hb-$t
+          $CC -O2 -I../$t benchh/eq.c ../build-$t/libdeflate.a -o ../eq-$t
+        done
+        ctest --test-dir ../build-branch
+    - name: corpus
+      run: |
+        curl -sSL -o ../silesia.zip https://sun.aei.polsl.pl/~sdeor/corpus/silesia.zip
+        mkdir ../silesia && unzip -q ../silesia.zip -d ../silesia
+        cat ../silesia/* | head -c 2097152 > ../sil2m
+    - name: output identical
+      run: |
+        ../eq-base ../sil2m > ../eq-base.txt
+        ../eq-branch ../sil2m > ../eq-branch.txt
+        diff ../eq-base.txt ../eq-branch.txt && echo IDENTICAL
+    - name: bench
+      run: taskset -c 1 bash benchh/bench.sh ../hb-base ../hb-branch ../sil2m
